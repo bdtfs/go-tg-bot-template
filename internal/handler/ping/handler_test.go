@@ -6,23 +6,23 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/bdtfs/tg-bot-template/internal/handler/ping"
-	"github.com/bdtfs/tg-bot-template/internal/model"
+	"github.com/bdtfs/go-tg-bot-template/internal/deps"
+	"github.com/bdtfs/go-tg-bot-template/internal/handler/ping"
 )
 
-type sender struct{ reply model.Reply }
+type sender struct{ message deps.OutboundMessage }
 
-func (s *sender) Send(_ context.Context, _ int64, reply model.Reply) error {
-	s.reply = reply
+func (s *sender) Send(_ context.Context, message deps.OutboundMessage) error {
+	s.message = message
 	return nil
 }
 
 type useCase struct{}
 
-func (useCase) Ping() model.Reply { return model.Reply{Text: "pong"} }
+func (useCase) Ping() string { return "pong" }
 
 func TestHandle(t *testing.T) {
 	s := &sender{}
-	require.NoError(t, ping.New(s, useCase{}).Handle(context.Background(), 1))
-	require.Equal(t, "pong", s.reply.Text)
+	require.NoError(t, ping.New(s, useCase{}).Handle(context.Background(), 42))
+	require.Equal(t, deps.OutboundMessage{ChatID: 42, Text: "pong"}, s.message)
 }

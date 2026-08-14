@@ -1,14 +1,14 @@
 # Go Telegram bot template
 
-A production-oriented Telegram bot skeleton with thin startup, explicit DI, isolated
-Telegram transport, operation-scoped handlers, transport-independent use cases, graceful
-polling/webhook shutdown, and enforced architecture tests.
+A production Go 1.26 Telegram bot skeleton with strict composition, operation-scoped
+handlers, transport-independent use cases, an isolated Telegram SDK adapter, normalized
+runtime routing, polling and webhook shutdown, and enforced unit/integration architecture
+gates.
 
 ```bash
 cp .env.example .env
-make test
+make verify
 make run
 ```
 
-The folder contract is documented in `CLAUDE.md`. Replace the sample reply use case and
-handlers without moving behavior into `cmd/bot`, the Telegram runtime, or the client.
+See `CLAUDE.md` for the non-negotiable package boundaries and extension workflow.

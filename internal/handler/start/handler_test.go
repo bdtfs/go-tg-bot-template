@@ -2,27 +2,51 @@ package start_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/bdtfs/tg-bot-template/internal/handler/start"
-	"github.com/bdtfs/tg-bot-template/internal/model"
+	"github.com/bdtfs/go-tg-bot-template/internal/deps"
+	"github.com/bdtfs/go-tg-bot-template/internal/handler/start"
+	"github.com/bdtfs/go-tg-bot-template/internal/model"
 )
 
-type sender struct{ reply model.Reply }
+var errSend = errors.New("send")
 
-func (s *sender) Send(_ context.Context, _ int64, reply model.Reply) error {
-	s.reply = reply
-	return nil
+type sender struct {
+	message deps.OutboundMessage
+	err     error
 }
 
-type useCase struct{}
+func (s *sender) Send(_ context.Context, message deps.OutboundMessage) error {
+	s.message = message
+	return s.err
+}
 
-func (useCase) Start(name string) model.Reply { return model.Reply{Text: name} }
+type useCase struct{ welcome model.Welcome }
 
-func TestHandle(t *testing.T) {
+func (u useCase) Start(string) model.Welcome { return u.welcome }
+
+func TestHandleMapsWelcomeExactly(t *testing.T) {
 	s := &sender{}
-	require.NoError(t, start.New(s, useCase{}).Handle(context.Background(), 1, "Ada"))
-	require.Equal(t, "Ada", s.reply.Text)
+	h := start.New(s, useCase{welcome: model.Welcome{
+		FirstName: "Ada",
+		Options:   []model.Option{model.OptionA, model.OptionB},
+	}})
+	require.NoError(t, h.Handle(context.Background(), 42, "ignored"))
+	require.Equal(t, deps.OutboundMessage{
+		ChatID: 42,
+		Text:   "Hello, Ada!\n\nI'm your bot. Use /help or pick an option.",
+		Buttons: [][]deps.Button{{
+			{Text: "Option A", Data: "cmd_option_a"},
+			{Text: "Option B", Data: "cmd_option_b"},
+		}},
+	}, s.message)
+}
+
+func TestHandleReturnsSendError(t *testing.T) {
+	s := &sender{err: errSend}
+	h := start.New(s, useCase{welcome: model.Welcome{FirstName: "Ada"}})
+	require.ErrorIs(t, h.Handle(context.Background(), 42, "Ada"), errSend)
 }
