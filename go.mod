@@ -1,4 +1,4 @@
-module github.com/bdtfs/tg-bot-template
+module github.com/bdtfs/go-tg-bot-template
 
 go 1.26
 

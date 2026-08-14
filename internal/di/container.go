@@ -2,66 +2,59 @@ package di
 
 import (
 	"context"
-	"fmt"
 
-	"github.com/bdtfs/tg-bot-template/internal/config"
-	callbackhandler "github.com/bdtfs/tg-bot-template/internal/handler/callback"
-	helphandler "github.com/bdtfs/tg-bot-template/internal/handler/help"
-	messagehandler "github.com/bdtfs/tg-bot-template/internal/handler/message"
-	pinghandler "github.com/bdtfs/tg-bot-template/internal/handler/ping"
-	starthandler "github.com/bdtfs/tg-bot-template/internal/handler/start"
-	telegramclient "github.com/bdtfs/tg-bot-template/internal/pkg/clients/telegram"
-	"github.com/bdtfs/tg-bot-template/internal/pkg/usecase/reply"
-	telegramruntime "github.com/bdtfs/tg-bot-template/internal/runtime/telegram"
+	"github.com/bdtfs/go-tg-bot-template/internal/deps"
+	acknowledge_unknown_callback "github.com/bdtfs/go-tg-bot-template/internal/handler/acknowledge-unknown-callback"
+	cancel_action "github.com/bdtfs/go-tg-bot-template/internal/handler/cancel-action"
+	confirm_action "github.com/bdtfs/go-tg-bot-template/internal/handler/confirm-action"
+	echo_message "github.com/bdtfs/go-tg-bot-template/internal/handler/echo-message"
+	"github.com/bdtfs/go-tg-bot-template/internal/handler/help"
+	"github.com/bdtfs/go-tg-bot-template/internal/handler/ping"
+	select_option "github.com/bdtfs/go-tg-bot-template/internal/handler/select-option"
+	"github.com/bdtfs/go-tg-bot-template/internal/handler/start"
+	"github.com/bdtfs/go-tg-bot-template/internal/pkg/usecase/conversation"
+	telegramruntime "github.com/bdtfs/go-tg-bot-template/internal/runtime/telegram"
 )
 
-type Container struct {
-	start    *starthandler.Handler
-	help     *helphandler.Handler
-	ping     *pinghandler.Handler
-	message  *messagehandler.Handler
-	callback *callbackhandler.Handler
+type telegramClient interface {
+	Run(ctx context.Context, handler deps.UpdateHandler) error
+	Send(ctx context.Context, message deps.OutboundMessage) error
+	AnswerCallback(ctx context.Context, callbackID, text string) error
+	Edit(ctx context.Context, chatID int64, messageID int, text string) error
 }
 
-func New(client *telegramclient.Client) *Container {
-	uc := reply.New()
-	return &Container{
-		start:    starthandler.New(client, uc),
-		help:     helphandler.New(client, uc),
-		ping:     pinghandler.New(client, uc),
-		message:  messagehandler.New(client, uc),
-		callback: callbackhandler.New(client, uc),
-	}
+type container struct {
+	client  telegramClient
+	runtime *telegramruntime.Runtime
 }
 
-func Run(ctx context.Context) error {
-	cfg, err := config.New()
+func newContainer(client telegramClient) (*container, error) {
+	uc := conversation.New()
+	startHandler := start.New(client, uc)
+	helpHandler := help.New(client, uc)
+	pingHandler := ping.New(client, uc)
+	echoMessageHandler := echo_message.New(client, uc)
+	selectOptionHandler := select_option.New(client, uc)
+	confirmActionHandler := confirm_action.New(client, uc)
+	cancelActionHandler := cancel_action.New(client, uc)
+	unknownCallbackHandler := acknowledge_unknown_callback.New(client)
+
+	runtime, err := telegramruntime.New(telegramruntime.Routes{
+		Start:                      startHandler.Handle,
+		Help:                       helpHandler.Handle,
+		Ping:                       pingHandler.Handle,
+		EchoMessage:                echoMessageHandler.Handle,
+		SelectOption:               selectOptionHandler.Handle,
+		ConfirmAction:              confirmActionHandler.Handle,
+		CancelAction:               cancelActionHandler.Handle,
+		AcknowledgeUnknownCallback: unknownCallbackHandler.Handle,
+	})
 	if err != nil {
-		return fmt.Errorf("load config: %w", err)
+		return nil, err
 	}
-	client, err := telegramclient.New(cfg.TelegramBotToken)
-	if err != nil {
-		return err
-	}
-	return telegramruntime.New(client.API(), cfg.WebhookURL, cfg.Port, New(client)).Run(ctx)
+	return &container{client: client, runtime: runtime}, nil
 }
 
-func (c *Container) Start(ctx context.Context, chatID int64, firstName string) error {
-	return c.start.Handle(ctx, chatID, firstName)
-}
-
-func (c *Container) Help(ctx context.Context, chatID int64) error {
-	return c.help.Handle(ctx, chatID)
-}
-
-func (c *Container) Ping(ctx context.Context, chatID int64) error {
-	return c.ping.Handle(ctx, chatID)
-}
-
-func (c *Container) Message(ctx context.Context, chatID int64, text string) error {
-	return c.message.Handle(ctx, chatID, text)
-}
-
-func (c *Container) Callback(ctx context.Context, input callbackhandler.Input) error {
-	return c.callback.Handle(ctx, input)
+func (c *container) run(ctx context.Context) error {
+	return c.client.Run(ctx, c.runtime.Handle)
 }

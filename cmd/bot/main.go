@@ -2,14 +2,12 @@ package main
 
 import (
 	"context"
-	"log/slog"
+	"log"
 	"os"
 	"os/signal"
 	"syscall"
 
-	_ "github.com/joho/godotenv/autoload"
-
-	"github.com/bdtfs/tg-bot-template/internal/di"
+	"github.com/bdtfs/go-tg-bot-template/internal/di"
 )
 
 var (
@@ -17,14 +15,14 @@ var (
 	gitHash    = "unknown"
 )
 
-func main() {
-	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})))
-	slog.Info("starting bot", "version", appVersion, "commit", gitHash)
+func main() { os.Exit(run()) }
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+func run() int {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	if err := di.Run(ctx); err != nil {
-		slog.Error("bot run failed", "error", err)
-		os.Exit(1)
+	if err := di.Run(ctx, appVersion, gitHash); err != nil {
+		log.Print(err)
+		return 1
 	}
+	return 0
 }

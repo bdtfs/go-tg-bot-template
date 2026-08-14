@@ -3,132 +3,66 @@ package telegram
 import (
 	"context"
 	"errors"
-	"fmt"
-	"log/slog"
-	"net/http"
-	"time"
+	"strings"
 
-	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
-
-	"github.com/bdtfs/tg-bot-template/internal/handler/callback"
+	"github.com/bdtfs/go-tg-bot-template/internal/deps"
 )
 
-type routes interface {
-	Start(context.Context, int64, string) error
-	Help(context.Context, int64) error
-	Ping(context.Context, int64) error
-	Message(context.Context, int64, string) error
-	Callback(context.Context, callback.Input) error
+var ErrIncompleteRoutes = errors.New("incomplete Telegram routes")
+
+type Routes struct {
+	Start                      func(context.Context, int64, string) error
+	Help                       func(context.Context, int64) error
+	Ping                       func(context.Context, int64) error
+	EchoMessage                func(context.Context, int64, string) error
+	SelectOption               func(context.Context, string, int64, string) error
+	ConfirmAction              func(context.Context, string, int64, int, string) error
+	CancelAction               func(context.Context, string, int64, int) error
+	AcknowledgeUnknownCallback func(context.Context, string) error
 }
 
-type Runtime struct {
-	api        *tgbotapi.BotAPI
-	webhookURL string
-	port       string
-	routes     routes
+type Runtime struct{ routes Routes }
+
+func New(routes Routes) (*Runtime, error) {
+	if routes.Start == nil || routes.Help == nil || routes.Ping == nil || routes.EchoMessage == nil ||
+		routes.SelectOption == nil || routes.ConfirmAction == nil || routes.CancelAction == nil ||
+		routes.AcknowledgeUnknownCallback == nil {
+		return nil, ErrIncompleteRoutes
+	}
+	return &Runtime{routes: routes}, nil
 }
 
-func New(api *tgbotapi.BotAPI, webhookURL, port string, routes routes) *Runtime {
-	return &Runtime{api: api, webhookURL: webhookURL, port: port, routes: routes}
-}
-
-func (r *Runtime) Run(ctx context.Context) error {
-	if r.webhookURL != "" {
-		return r.runWebhook(ctx)
-	}
-	return r.runPolling(ctx)
-}
-
-func (r *Runtime) runPolling(ctx context.Context) error {
-	if _, err := r.api.Request(tgbotapi.DeleteWebhookConfig{DropPendingUpdates: false}); err != nil {
-		slog.Warn("remove webhook", "error", err)
-	}
-	config := tgbotapi.NewUpdate(0)
-	config.Timeout = 60
-	return r.process(ctx, r.api.GetUpdatesChan(config))
-}
-
-func (r *Runtime) runWebhook(ctx context.Context) error {
-	path := "/webhook"
-	webhook, err := tgbotapi.NewWebhook(r.webhookURL + path)
-	if err != nil {
-		return fmt.Errorf("build webhook: %w", err)
-	}
-	if _, err := r.api.Request(webhook); err != nil {
-		return fmt.Errorf("register webhook: %w", err)
-	}
-
-	updates := r.api.ListenForWebhook(path)
-	server := &http.Server{
-		Addr:              ":" + r.port,
-		Handler:           http.DefaultServeMux,
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      15 * time.Second,
-		IdleTimeout:       60 * time.Second,
-	}
-	errCh := make(chan error, 1)
-	go func() {
-		err := server.ListenAndServe()
-		if errors.Is(err, http.ErrServerClosed) {
-			err = nil
-		}
-		errCh <- err
-	}()
-
-	processCh := make(chan error, 1)
-	go func() { processCh <- r.process(ctx, updates) }()
-
-	select {
-	case err := <-errCh:
-		return err
-	case err := <-processCh:
-		return err
-	case <-ctx.Done():
-	}
-
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	return server.Shutdown(shutdownCtx)
-}
-
-func (r *Runtime) process(ctx context.Context, updates tgbotapi.UpdatesChannel) error {
-	for {
-		select {
-		case <-ctx.Done():
-			r.api.StopReceivingUpdates()
-			return nil
-		case update, ok := <-updates:
-			if !ok {
-				return nil
-			}
-			if err := r.handle(ctx, update); err != nil {
-				slog.Error("handle update", "error", err, "update_id", update.UpdateID)
-			}
-		}
-	}
-}
-
-func (r *Runtime) handle(ctx context.Context, update tgbotapi.Update) error {
-	if update.CallbackQuery != nil && update.CallbackQuery.Message != nil {
-		query := update.CallbackQuery
-		return r.routes.Callback(ctx, callback.Input{
-			ID: query.ID, ChatID: query.Message.Chat.ID, MessageID: query.Message.MessageID, Data: query.Data,
-		})
+func (r *Runtime) Handle(ctx context.Context, update deps.Update) error {
+	if update.Callback != nil && update.Callback.Message != nil {
+		return r.handleCallback(ctx, update.Callback)
 	}
 	if update.Message == nil {
 		return nil
 	}
 	message := update.Message
-	if !message.IsCommand() {
-		return r.routes.Message(ctx, message.Chat.ID, message.Text)
+	if !message.IsCommand {
+		return r.routes.EchoMessage(ctx, message.ChatID, message.Text)
 	}
-	switch message.Command() {
+	switch message.Command {
 	case "start":
-		return r.routes.Start(ctx, message.Chat.ID, message.From.FirstName)
+		return r.routes.Start(ctx, message.ChatID, message.FirstName)
 	case "ping":
-		return r.routes.Ping(ctx, message.Chat.ID)
+		return r.routes.Ping(ctx, message.ChatID)
 	default:
-		return r.routes.Help(ctx, message.Chat.ID)
+		return r.routes.Help(ctx, message.ChatID)
+	}
+}
+
+func (r *Runtime) handleCallback(ctx context.Context, callback *deps.Callback) error {
+	message := callback.Message
+	switch {
+	case callback.Data == "cmd_option_a", callback.Data == "cmd_option_b":
+		return r.routes.SelectOption(ctx, callback.ID, message.ChatID, callback.Data)
+	case strings.HasPrefix(callback.Data, "confirm_"):
+		return r.routes.ConfirmAction(ctx, callback.ID, message.ChatID, message.MessageID, strings.TrimPrefix(callback.Data, "confirm_"))
+	case strings.HasPrefix(callback.Data, "cancel_"):
+		return r.routes.CancelAction(ctx, callback.ID, message.ChatID, message.MessageID)
+	default:
+		return r.routes.AcknowledgeUnknownCallback(ctx, callback.ID)
 	}
 }
